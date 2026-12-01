@@ -448,12 +448,12 @@ func (e *Engine) reconcileIndex(ctx context.Context) error {
 	ir.Close()
 	seq := ir.Header().Seq
 
-	// Fetch what is new in parallel, p files first.
+	// Fetch what is new in parallel, p and r files first.
 	var need []fsproto.Entry
 	pdirs := map[string]bool{}
 	prio := map[string]bool{}
 	for _, ent := range ents {
-		pr := ent.Flags.Has(fsproto.FlagPrefetch) || pdirs[fsproto.Parent(ent.Path)]
+		pr := ent.Flags.Prefetch() || pdirs[fsproto.Parent(ent.Path)]
 		if ent.Type == fsproto.TypeDir && pr {
 			pdirs[ent.Path] = true
 		}

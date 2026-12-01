@@ -73,6 +73,11 @@ func init() {
 			Name: "flag p set with ctl shows in the index line",
 			Run:  testIndexPrefetch,
 		},
+		&Test{
+			ID: "index/require-flag", Ext: ExtIndex, Section: secIdxRequire, Requires: []Ext{ExtCtl},
+			Name: "flag r set with ctl shows in the index line as set",
+			Run:  testIndexRequire,
+		},
 	)
 }
 
@@ -720,6 +725,22 @@ func testIndexPrefetch(t *T) {
 	}
 	if !e.Flags.Has(fsproto.FlagPrefetch) {
 		t.Errorf("index line %q has no p", e.Encode())
+	}
+	if e.Version != v {
+		t.Errorf("index version %d, flags replied %d", e.Version, v)
+	}
+}
+
+func testIndexRequire(t *T) {
+	f := t.P("req")
+	t.Mkdir(f)
+	v := t.Must(fsproto.FlagsCmd{Path: f, Flags: "r"}).Version
+	e, ok := t.ReadIndex().Find(f)
+	if !ok {
+		t.Fatalf("index does not list %q", f)
+	}
+	if e.Flags != "r" {
+		t.Errorf("index line %q has flags %q, want exactly r", e.Encode(), e.Flags)
 	}
 	if e.Version != v {
 		t.Errorf("index version %d, flags replied %d", e.Version, v)

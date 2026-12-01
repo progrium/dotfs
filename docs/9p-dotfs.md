@@ -105,7 +105,7 @@ fsindex 1 seq 48211
 | mtime | seconds since the epoch |
 | version | see Conventions; `0` allowed for read-only trees |
 | hash | `<algo>:<hex>` content hash for files, or `-` |
-| flags | `-`, or a set of letters: `p` prefetch, `i` nested index |
+| flags | `-`, or a set of letters: `p` prefetch, `r` require, `i` nested index |
 | target | symlink target, escaped, only for type `l` |
 
 - Lines are sorted by the bytes of the unescaped path, and the first line is always `/`. A directory's children are therefore not always contiguous after it (`/a`, `/a b`, `/a/c`), so a client builds its tree by path, not by position.
@@ -131,6 +131,16 @@ A directory flagged `i` is a **nested scope**: it has its own `.fs/` with its ow
 ### Prefetch (flag p)
 
 A hint that a client keeping a local copy should fetch the file's content right after reading the index. On a directory it covers everything below. It is advisory and shared by all clients; per-device pinning is a client matter.
+
+### Require (flag r)
+
+Like `p`, but not advisory: a client keeping a local copy must have the file's content before it presents the file for use. On a directory it covers everything below. Use it for files that are needed as soon as the tree is, such as a shell's startup files, or that must work offline.
+
+- A client fetches these files right after reading the index, even when it is told not to prefetch, and does not offer the tree (for example, does not finish mounting) until it has them. If it cannot get one, it reports an error instead of offering the tree without it.
+- Only offering the tree waits. A client should fetch `r` and `p` files in the background and in parallel, `r` first, and keep fetching `p` files after the tree is offered.
+- A file that becomes required later, by a `put` below a required directory or by a `flags` record, is fetched as soon as the client sees the record.
+- Flag `r` implies `p`. A server stores and lists the letters as they were set, and gives `r` no meaning of its own; a client treats `r` as `p` as well.
+- Like `p`, it is shared by all clients.
 
 ### Read-only servers
 
@@ -381,7 +391,7 @@ The index extension is a deliberate iteration on `/.h9index`, but the mount-inde
 | qid.vers of entries | 0 | the path's version, or 0 for read-only trees |
 | Changes | regenerate the file | the events extension |
 | Content identity | none | optional hash per file |
-| Hints | none | `p` prefetch, `i` nested index |
+| Hints | none | `p` prefetch, `r` require, `i` nested index |
 | Encoding | plain text | plain, or zstd after an opt-in |
 
 ## Prior art
@@ -417,4 +427,4 @@ The protocol text above settles what clients and servers must agree on. These ar
 - **Conformance suite** (`dotfs conform`) speaks 9P2000.L and expects `Rversion` to name exactly `9P2000.L`.
 - **Storage.** `commit-hash` looks at every root of the attaching user, and only at content still published at some path in one of them. The log keeps the last 100,000 changes of each scope by default (`dotfs serve -keep-log`). A server restarted after a crash finishes any change it had recorded.
 - **Serving.** `dotfs serve` speaks both 9P dialects on each listener, accepts the token from the attach name, a WebSocket bearer token, or a `dotfs_token` cookie (TCP and Unix listeners trust the named user unless told to require a token), creates a missing root the first time its owner attaches (unless `-create-roots=false`), and removes stage files not written for 24 hours. Plain writes stage through private files whose names start with `.dotfs-plain-` and are not listed in `.fs/stage/`.
-- **Mount.** `dotfs mount` uses kernel page and directory caching, renames over an empty directory by removing it first, and turns a chmod or mtime change into `commit-hash` with the current hash.
+- **Mount.** `dotfs mount` fetches files flagged `p` or `r` eight at a time in one queue, required files first, and mounts once the required ones are cached while the rest keep coming. It uses kernel page and directory caching, renames over an empty directory by removing it first, and turns a chmod or mtime change into `commit-hash` with the current hash.

@@ -21,6 +21,7 @@ const (
 	secIdxReading = "Extension 1: index > Reading"
 	secIdxNested  = "Extension 1: index > Nested indexes (flag i)"
 	secIdxPrefet  = "Extension 1: index > Prefetch (flag p)"
+	secIdxRequire = "Extension 1: index > Require (flag r)"
 	secEvOpen     = "Extension 2: events > Opening a stream"
 	secEvReading  = "Extension 2: events > Reading"
 	secEvRecords  = "Extension 2: events > Records"
