@@ -150,12 +150,13 @@ dotfs mount ws://127.0.0.1:8080/9p/home ~/Home
 | `-device id` | from the host name | device id used in conflict copy names |
 | `-timeout d` | `1h` | how long the kernel caches entries and attributes; changes from elsewhere invalidate them at once |
 | `-passthrough` | `false` | let the kernel read cached files directly (FUSE passthrough; needs root and Linux 6.9 or newer) |
-| `-noprefetch` | `false` | don't download files flagged `p` right after reading the index |
+| `-noprefetch` | `false` | don't download files flagged `p` right after reading the index; files flagged `r` are still downloaded |
 | `-allow-other` | `false` | let other users see the mount |
 | `-q`, `-debug` | | log only problems, or log every FUSE request |
 
 What to expect:
 
+- **Prefetch and require.** Files flagged `p` or `r` (or below a directory flagged so) are downloaded in the background, several at once, as soon as the index is read. Files flagged `r` are required: they go first, and `dotfs mount` does not mount until they are all cached, failing instead if one cannot be fetched. Set either flag with the `flags` ctl command, for example `flags /.config r`.
 - **Speed.** Listing and stat never wait on the server, and the kernel caches them, along with file content, until a change arrives from elsewhere. See [docs/perf-log.md](docs/perf-log.md) for numbers.
 - **Writes.** A file is committed when it is closed, against the version it was opened at. If it changed elsewhere in the meantime, the other version stays and yours is saved beside it as a `sync-conflict` copy, as with `dotfs sync`. A delete or rename of something that changed elsewhere fails with `EBUSY` rather than losing that change.
 - **Offline.** The tree and downloaded files survive a restart, so a mount works without the server for whatever is cached; other files fail with `EIO`. Changes made offline are committed when the server is back, while the mount keeps running. Changes still not committed when it exits are moved to the cache's `unsaved/` directory the next time it starts.

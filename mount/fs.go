@@ -61,7 +61,7 @@ type Config struct {
 	// made from the host name.
 	Device string
 	// NoPrefetch turns off fetching files flagged p right after the index
-	// is read.
+	// is read. Files flagged r are fetched anyway.
 	NoPrefetch bool
 	// Logf logs; nil means no logging.
 	Logf func(format string, args ...any)
@@ -103,13 +103,21 @@ type FS struct {
 	online  bool
 
 	retry chan struct{}
+
+	// Background fetches of files flagged p or r; see prefetch.go.
+	bg       context.Context
+	bgCancel context.CancelFunc
+	bgWG     sync.WaitGroup
+	fetchSem chan struct{}
 }
 
 var badDevice = regexp.MustCompile(`[^A-Za-z0-9_.-]+`)
 
 // New opens an FS. It reads the root's index, or, when the server cannot
 // be reached and the cache directory has a saved tree, starts from that.
-// Call Run to follow changes.
+// It then starts fetching every file flagged p or r in the background, and
+// returns once the files flagged r are cached, or with an error if one
+// cannot be fetched. Call Run to follow changes.
 func New(ctx context.Context, cfg Config) (*FS, error) {
 	if cfg.Dial == nil || cfg.CacheDir == "" {
 		return nil, errors.New("mount: Dial and CacheDir are required")
@@ -124,6 +132,8 @@ func New(ctx context.Context, cfg Config) (*FS, error) {
 		notify:  func(Change) {},
 		retry:   make(chan struct{}, 1),
 	}
+	f.bg, f.bgCancel = context.WithCancel(context.Background())
+	f.fetchSem = make(chan struct{}, fetchers)
 	if f.logf == nil {
 		f.logf = func(string, ...any) {}
 	}
@@ -171,6 +181,11 @@ func New(ctx context.Context, cfg Config) (*FS, error) {
 			return nil, fmt.Errorf("mount: reading the index: %w (and no saved tree: %v)", err, lerr)
 		}
 		f.logf("offline: %v; serving the saved tree at seq %d", err, f.t.seq)
+	}
+	if err := f.startFetches(ctx); err != nil {
+		f.stopFetches()
+		f.conn.Close()
+		return nil, err
 	}
 	return f, nil
 }
@@ -348,17 +363,13 @@ func (f *FS) loadTree() error {
 	return nil
 }
 
-// Run follows the root's events until ctx ends, fetches prefetch-flagged
-// files, and retries commits that failed while the server was unreachable.
+// Run follows the root's events until ctx ends, fetches files that become
+// flagged p or r, and retries commits that failed while the server was unreachable.
 func (f *FS) Run(ctx context.Context) error {
 	var wg sync.WaitGroup
 	defer wg.Wait()
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	if !f.cfg.NoPrefetch {
-		wg.Add(1)
-		go func() { defer wg.Done(); f.prefetch(ctx) }()
-	}
 	wg.Add(1)
 	go func() { defer wg.Done(); f.retryLoop(ctx) }()
 	wg.Add(1)
@@ -417,9 +428,15 @@ func (f *FS) follow(ctx context.Context) error {
 			continue
 		}
 		f.send(f.apply(ev))
-		if ev.Op == fsproto.OpPut && ev.Entry.Flags.Has(fsproto.FlagPrefetch) && !f.cfg.NoPrefetch && ev.Entry.Type == fsproto.TypeFile {
-			e := ev.Entry
-			go f.cache.get(ctx, f.conn, e)
+		switch ev.Op {
+		case fsproto.OpPut:
+			if ev.Entry.Type == fsproto.TypeFile {
+				f.fetchBelow(ev.Entry.Path)
+			}
+		case fsproto.OpFlags:
+			if ev.Flags.Prefetch() {
+				f.fetchBelow(ev.Path)
+			}
 		}
 	}
 }
@@ -659,58 +676,9 @@ func (f *FS) errno(op, p string, err error) error {
 	return syscall.EIO
 }
 
-// prefetch fetches every file flagged p, or below a directory flagged p,
-// that is not cached yet.
-func (f *FS) prefetch(ctx context.Context) {
-	var want []fsproto.Entry
-	f.mu.Lock()
-	var rec func(p string, n *node, on bool)
-	rec = func(p string, n *node, on bool) {
-		on = on || n.e.Flags.Has(fsproto.FlagPrefetch)
-		if n.e.Type == fsproto.TypeFile && on {
-			e := n.e
-			e.Path = p
-			want = append(want, e)
-		}
-		for name, k := range n.kids {
-			rec(fsproto.Join(p, name), k, on)
-		}
-	}
-	rec("/", f.t.root, false)
-	f.mu.Unlock()
-	sem := make(chan struct{}, 8)
-	var wg sync.WaitGroup
-	got := 0
-	var mu sync.Mutex
-	for _, e := range want {
-		if f.cache.has(key(e)) {
-			continue
-		}
-		select {
-		case sem <- struct{}{}:
-		case <-ctx.Done():
-			wg.Wait()
-			return
-		}
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			defer func() { <-sem }()
-			if _, err := f.cache.get(ctx, f.conn, e); err == nil {
-				mu.Lock()
-				got++
-				mu.Unlock()
-			}
-		}()
-	}
-	wg.Wait()
-	if got > 0 {
-		f.logf("prefetched %d files", got)
-	}
-}
-
 // Close commits what it can, saves the tree, and closes the connection.
 func (f *FS) Close() error {
+	f.stopFetches()
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	f.commitAll(ctx)

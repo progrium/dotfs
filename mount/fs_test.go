@@ -426,6 +426,89 @@ func TestPrefetch(t *testing.T) {
 	}
 }
 
+func TestRequire(t *testing.T) {
+	w := newWorld(t)
+	w.mkdir("/sh")
+	w.put("/sh/profile", "export A=1")
+	w.put("/sh/rc", "alias l=ls")
+	w.put("/cfg", "prefetched")
+	w.put("/big", "on demand")
+	ctx := context.Background()
+	for _, c := range []fsproto.FlagsCmd{{Path: "/sh", Flags: "r"}, {Path: "/cfg", Flags: "p"}} {
+		if _, err := client.Call(ctx, w.remote, c); err != nil {
+			t.Fatal(err)
+		}
+	}
+	dir := t.TempDir()
+	m := w.mount(dir)
+	// New returns only once the required files are cached.
+	for _, p := range []string{"/sh/profile", "/sh/rc"} {
+		if !m.Cached(p) {
+			t.Fatalf("%s not cached when New returned", p)
+		}
+	}
+	eventually(t, "prefetch", func() bool { return m.Cached("/cfg") })
+	if m.Cached("/big") {
+		t.Fatal("prefetched a file without p or r")
+	}
+
+	// A file put below a required directory, and a file flagged r later,
+	// are fetched as the records arrive.
+	w.put("/sh/new", "new")
+	eventually(t, "put below r", func() bool { return m.Cached("/sh/new") })
+	if _, err := client.Call(ctx, w.remote, fsproto.FlagsCmd{Path: "/big", Flags: "r"}); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "flagged r", func() bool { return m.Cached("/big") })
+
+	// Without its required files in the cache, an offline start fails.
+	m.stop()
+	if err := os.RemoveAll(filepath.Join(dir, "content")); err != nil {
+		t.Fatal(err)
+	}
+	cfg := m.cfg
+	cfg.Dial = func(context.Context) (client.Conn, error) { return nil, fake.ErrOffline }
+	f, err := New(ctx, cfg)
+	if err == nil {
+		f.Close()
+		t.Fatal("started offline without the required files")
+	}
+	if !strings.Contains(err.Error(), "required") {
+		t.Fatalf("offline start: %v, want an error about required files", err)
+	}
+}
+
+func TestRequireNoPrefetch(t *testing.T) {
+	w := newWorld(t)
+	w.put("/need", "needed")
+	w.put("/hint", "hinted")
+	ctx := context.Background()
+	for _, c := range []fsproto.FlagsCmd{{Path: "/need", Flags: "r"}, {Path: "/hint", Flags: "p"}} {
+		if _, err := client.Call(ctx, w.remote, c); err != nil {
+			t.Fatal(err)
+		}
+	}
+	m := &mnt{t: t}
+	m.online.Store(true)
+	m.cfg = Config{
+		Root:       "fake/home",
+		CacheDir:   t.TempDir(),
+		Device:     "laptop",
+		NoPrefetch: true,
+		Now:        func() time.Time { return testTime },
+		Dial:       func(context.Context) (client.Conn, error) { return fake.Dial(w.srv, "alice", "home") },
+		Logf:       t.Logf,
+	}
+	m.start()
+	if !m.Cached("/need") {
+		t.Fatal("-noprefetch skipped a required file")
+	}
+	time.Sleep(50 * time.Millisecond)
+	if m.Cached("/hint") {
+		t.Fatal("-noprefetch fetched a file flagged only p")
+	}
+}
+
 func TestCacheEviction(t *testing.T) {
 	dir := t.TempDir()
 	c, err := openCache(dir, 100, t.Logf)

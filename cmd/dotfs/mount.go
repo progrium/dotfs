@@ -33,7 +33,7 @@ func init() {
 		cacheSize := fs.Int64("cache-size", mount.DefaultCacheSize>>20, "content cache limit in MiB")
 		timeout := fs.Duration("timeout", fuse.DefaultTimeout, "how long the kernel caches entries and attributes")
 		pass := fs.Bool("passthrough", false, "let the kernel read cached files directly (FUSE passthrough; needs root, and opening a file for writing while it is open for reading fails)")
-		noprefetch := fs.Bool("noprefetch", false, "do not fetch files flagged p after reading the index")
+		noprefetch := fs.Bool("noprefetch", false, "do not fetch files flagged p after reading the index (files flagged r are still fetched before mounting)")
 		allowOther := fs.Bool("allow-other", false, "let other users see the mount")
 		debug := fs.Bool("debug", false, "log every FUSE request")
 		quiet := fs.Bool("q", false, "log only problems")
