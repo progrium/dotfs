@@ -494,3 +494,11 @@ func TestHeader(t *testing.T) {
 		}
 	}
 }
+
+func TestFlagsPrefetch(t *testing.T) {
+	for f, want := range map[Flags]bool{"": false, "i": false, "p": true, "r": true, "ir": true} {
+		if got := f.Prefetch(); got != want {
+			t.Errorf("Flags(%q).Prefetch() = %v, want %v", f, got, want)
+		}
+	}
+}

@@ -25,11 +25,16 @@ type Flags string
 
 const (
 	FlagPrefetch = 'p' // fetch content right after reading the index
+	FlagRequire  = 'r' // fetch content before the file is used; implies p
 	FlagIndex    = 'i' // the directory has its own nested .fs/ scope
 )
 
 // Has reports whether f contains the flag letter c.
 func (f Flags) Has(c byte) bool { return strings.IndexByte(string(f), c) >= 0 }
+
+// Prefetch reports whether the flags ask for content right after the index
+// is read: flag p, or flag r, which implies it.
+func (f Flags) Prefetch() bool { return f.Has(FlagPrefetch) || f.Has(FlagRequire) }
 
 // With returns f plus c, normalized.
 func (f Flags) With(c byte) Flags { return Flags(string(f) + string(c)).Normalize() }
